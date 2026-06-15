@@ -207,7 +207,7 @@ doc_embeddings = get_cached_embeddings(docs)
 groq_api_key = os.environ.get("GROQ_API_KEY", "")
 if not groq_api_key:
     try:
-        groq_api_key = st.secrets["GROQ_API_KEY"]
+        groq_api_key = st.secrets.get("GROQ_API_KEY", "")
     except Exception:
         groq_api_key = ""
 
