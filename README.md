@@ -1,6 +1,6 @@
 # NayePankh RAG Chatbot Demo
 
-A lightweight, grounded chatbot built for **NayePankh Foundation** — a youth-led Indian NGO supporting food drives, menstrual-hygiene awareness, clothing distribution, and education.
+A lightweight, grounded chatbot built around **NayePankh Foundation** — a youth-led Indian NGO supporting food drives, menstrual-hygiene awareness, clothing distribution, and education. It is a student project, not an official NayePankh service, and four of its five documents are invented sample data.
 
 ---
 
@@ -10,11 +10,11 @@ Retrieval-Augmented Generation (RAG) improves LLM responses by fetching relevant
 ---
 
 ### RAG Pipeline Steps
-1. **Document Loading & Chunking**: Document files are read, technical metadata headers are stripped, and the content is chunked paragraph-by-paragraph. Large paragraphs are split further on sentence boundaries (under 500 characters) to ensure concise and highly focused contexts.
+1. **Document Loading & Chunking**: Document files are read, technical metadata headers are stripped, and the content is chunked paragraph-by-paragraph. Each chunk keeps its document title for context. Large paragraphs are split further on sentence boundaries (under 500 characters) to ensure concise and highly focused contexts.
 2. **Local Vector Embeddings**: Document chunks are vectorized locally using `sentence-transformers` with the `all-MiniLM-L6-v2` model. The embeddings are loaded once and cached in-memory using Streamlit's `@st.cache_resource` for sub-millisecond retrieval.
-3. **Semantic Similarity Search**: When a user submits a question, it is vectorized locally. The system computes a cosine-similarity matrix between the query vector and all cached document vectors using NumPy. The top $K$ ($K=4$) closest text chunks are returned.
+3. **Semantic Similarity Search**: When a user submits a question, it is vectorized locally. The system computes a cosine-similarity matrix between the query vector and all cached document vectors using NumPy. The 6 closest chunks are returned, plus the 3 closest to the question combined with the previous one, so a follow-up like "how do I get that?" still finds its subject.
 4. **Grounded Prompt Builder**: The retrieved chunks are formatted into a system instructions template. The template strictly commands the LLM to answer the user's query *exclusively* using the retrieved facts and to refuse to answer if the answer is missing.
-5. **Generative Chat Completion**: The prompt, the current query, and the last 3 turns of conversation history (to maintain context for follow-up questions) are sent to the Groq API running a Llama model (`llama-3.1-8b-instant`). The answer is displayed in the UI along with clear citations indicating whether they came from *Official Sources* (Real) or *Internal Records* (Synthetic).
+5. **Generative Chat Completion**: The prompt, the current query, and the last 3 turns of conversation history (to maintain context for follow-up questions) are sent to the Groq API running `openai/gpt-oss-20b` (set `GROQ_MODEL` to change it). The answer is displayed in the UI along with clear citations indicating whether they came from NayePankh's website (real) or sample data (synthetic).
 
 ---
 
@@ -43,29 +43,49 @@ Verify the chatbot's performance using these 5 questions in the specified order 
 1. **Q1: Grounded Basic Fact (Real Source)**  
    * **Question**: `Is my donation to NayePankh tax-deductible?`  
    * **Expected response**: Yes, NayePankh is 12A/80G certified, allowing a 50% deduction.  
-   * **Citation**: `01_about_nayepankh.txt` or `02_donor_faq.txt` (Official Source).
+   * **Citation**: `01_about_nayepankh.txt` or `02_donor_faq.txt` (real).
 
 2. **Q4: Conversational Memory (Follow-up to Q1)**  
    * **Question**: `And how do I actually get that benefit?`  
    * **Expected response**: Clarifies how to claim the 80G tax benefit (receipt emailed to you after donating, which should be kept for filing).  
-   * **Citation**: `02_donor_faq.txt` (Synthetic Record).  
+   * **Citation**: `02_donor_faq.txt` (sample data).  
    * *Demonstrates*: Short-term conversational memory works seamlessly without losing grounding.
 
 3. **Q2: Grounded Fact from Synthetic Record**  
    * **Question**: `How many people did the 2023 winter clothing drive reach?`  
    * **Expected response**: Around 4,000 people across Delhi (Okhla, Seelampur, etc.) in December 2023.  
-   * **Citation**: `04_event_report_2023_winter_clothing_drive.txt` (Synthetic Record).  
+   * **Citation**: `04_event_report_2023_winter_clothing_drive.txt` (sample data).  
    * *Demonstrates*: Retrieval is successfully fetching facts that are completely unknown to the general LLM training set.
 
 4. **Q3: Grounded Fact from Second Event Report**  
    * **Question**: `What did the 2024 menstrual hygiene campaign do?`  
    * **Expected response**: Under "Pankh of Dignity", distributed ~6,500 sanitary napkins to ~1,800 women/girls across 12 schools in Delhi-NCR, paired with awareness sessions.  
-   * **Citation**: `05_event_report_2024_menstrual_hygiene_campaign.txt` (Synthetic Record).
+   * **Citation**: `05_event_report_2024_menstrual_hygiene_campaign.txt` (sample data).
 
 5. **Q5: Double-Guardrail Honest Refusal**  
    * **Question**: `Does NayePankh have an office in Mumbai?`  
    * **Expected response**: `I couldn't find that in NayePankh's information.`  
    * *Demonstrates*: Refusal guardrails prevent hallucinations.
+
+---
+
+### Does it work?
+
+`evaluate.py` asks 25 hand-written questions: 17 the documents answer and 8 they do not.
+
+```bash
+python evaluate.py             # retrieval only, no API key needed
+python evaluate.py --answers   # also grades the written answers with your Groq key
+```
+
+| | Right passage retrieved |
+| :--- | :--- |
+| First version | 12 / 17 |
+| Document titles attached to chunks instead of indexed alone, 6 chunks instead of 3 | 17 / 17 |
+
+Writing it paid off straight away. Bare document titles were taking up retrieval slots, because a title that names NayePankh matches every question that does. The chunk count was chosen on these same questions, so read 17/17 as "no known misses", not as accuracy on new ones.
+
+It also showed that the similarity threshold cannot tell answerable from unanswerable questions. "Who is the CEO of NayePankh?" scores 0.63, higher than several questions the documents do answer. The threshold now only stops unrelated questions, and refusing on-topic ones is left to the LLM.
 
 ---
 
@@ -81,7 +101,7 @@ Verify the chatbot's performance using these 5 questions in the specified order 
 ### How to Run
 1. Install dependencies:
    ```bash
-   pip install streamlit sentence-transformers numpy groq python-dotenv
+   pip install -r requirements.txt
    ```
 2. Set your Groq API Key as an environment variable or create a `.env` file:
    ```env
@@ -91,4 +111,3 @@ Verify the chatbot's performance using these 5 questions in the specified order 
    ```bash
    streamlit run app.py
    ```
-4. Or, simply launch `app.py` and input your Groq API Key directly in the sidebar!
