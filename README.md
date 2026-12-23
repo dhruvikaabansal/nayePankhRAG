@@ -78,6 +78,26 @@ with far more documents or several servers.
 **BM25 is written out here** instead of imported. It is about 30 lines, and it is the part of the search people most
 often treat as a black box.
 
+## Are the answers right?
+
+One run with `openai/gpt-oss-20b` on the questions about the NayePankh website. Every reply was also read by hand.
+
+| Questions | Result |
+| :--- | :--- |
+| 40 that the website answers | 37 answered correctly, 3 refused, 0 answered wrongly |
+| 15 that it does not answer | 15 refused |
+
+The three wrong refusals say more than the total:
+
+- The number check blocked "Covid-19", because the page says "Covid 2020". Numbers inside a name are now ignored. The
+  run above is from before that fix.
+- It also blocked "2031", worked out from "renewed in 2026 for 5 years". That is the cost of a check that accepts only
+  numbers it can see, and I would rather have a refusal than a wrong date.
+- The model refused "Can I use my father's PAN?", although the page says whose PAN to use.
+
+A test on SQuAD questions is unfinished. 25 of 100 ran before the free limit was reached, which is too few to report,
+and none of them were the questions that should be refused.
+
 ## Run it
 
 You need Python 3.10 or newer and a free key from [console.groq.com](https://console.groq.com).
@@ -94,7 +114,7 @@ the five passages found are sent to Groq.
 ```bash
 python evaluate.py website               # search only, no key needed
 python evaluate.py squad                 # the SQuAD table, about 20 minutes on a laptop CPU
-python evaluate.py squad --answers 100   # writes and grades real answers
+python evaluate.py squad --answers 100   # writes and grades real answers, and carries on if stopped
 pip install -r requirements-dev.txt && pytest
 ```
 
@@ -103,5 +123,6 @@ pip install -r requirements-dev.txt && pytest
 - The website was read on the date shown in the app. Run `python website.py` to refresh it.
 - Bank details are left out on purpose. Nobody should send money on a demo's word.
 - Scanned PDFs have no text to read, so they need text recognition first.
+- Groq's free tier can allow as few as 100 requests a day for a model, and a follow-up question uses two.
 - It has been measured in English only.
 - The reranker takes about a second per question on a CPU.

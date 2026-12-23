@@ -16,17 +16,18 @@ import json
 import os
 import random
 import re
-import string
 import time
 import urllib.request
 from pathlib import Path
 
 from answer import answer, standalone_question
 from documents import load_website
-from search import Searcher
+from search import Searcher, words
 
 SQUAD = "https://raw.githubusercontent.com/rajpurkar/SQuAD-explorer/master/dataset/dev-v2.0.json"
 CACHE = Path(__file__).parent / ".cache"
+CITATION = re.compile(r"[\[【][\d,\s]+[\]】]")
+SMALL = frozenset(("a", "an", "the"))
 
 # question, text the right passage contains (any one), words a right answer contains (any one), earlier question
 WEBSITE = [
@@ -132,14 +133,10 @@ def squad_questions():
     return passages, asked, no_answer
 
 
-def plain(text):
-    text = re.sub(r"[\[【][\d,\s]+[\]】]", " ", text.lower())
-    text = "".join(" " if c in string.punctuation + "–—\u2011" else c for c in text)
-    return " ".join(w for w in text.split() if w not in ("a", "an", "the"))
-
-
 def contains(reply, answers):
-    return any(f" {plain(a)} " in f" {plain(reply)} " for a in answers)
+    """Compared word by word, ignoring case, punctuation, small words and plurals."""
+    reply = f" {' '.join(words(CITATION.sub(' ', reply), stopwords=SMALL))} "
+    return any(f" {' '.join(words(a, stopwords=SMALL))} " in reply for a in answers)
 
 
 def compare_searches(passages, asked, encode, rerank):
@@ -164,25 +161,36 @@ def compare_searches(passages, asked, encode, rerank):
 
 
 def grade_answers(searcher, asked, no_answer, pause, log):
-    """Write real answers. The full replies go to a file, so every grade can be checked by hand."""
-    from groq import Groq
+    """
+    Write real answers. Each full reply is saved as it arrives, so every grade can
+    be checked by hand, and a run stopped by the daily limit carries on next time.
+    """
+    from groq import Groq, RateLimitError
 
-    client = Groq(max_retries=8)  # waits when the free limit is reached
-    results = []
+    client = Groq(max_retries=8)
+    CACHE.mkdir(exist_ok=True)
+    path = CACHE / log
+    saved = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     for q in asked + no_answer:
+        if q["question"] in saved:
+            continue
         history = [{"role": "user", "content": q["earlier"]}] if q["earlier"] else []
-        question = standalone_question(client, q["question"], history)
-        found = searcher.search(question)
-        result = answer(client, question, found)
-        results.append({
-            "question": q["question"], "expected": q.get("answers"), "reply": result["text"],
+        try:
+            question = standalone_question(client, q["question"], history)
+            found = searcher.search(question)
+            result = answer(client, question, found)
+        except RateLimitError:
+            print(f"\nGroq's limit was reached. {len(saved)} answers are saved. Run this again later to continue.")
+            return
+        saved[q["question"]] = {
+            "expected": q.get("answers"), "reply": result["text"],
             "refused": result["refused"], "problem": result["problem"],
             "found": any(q["right"](p) for p in found) if "right" in q else None,
-            "correct": not result["refused"] and contains(result["text"], q["answers"]) if "answers" in q else None})
+            "correct": not result["refused"] and contains(result["text"], q["answers"]) if "answers" in q else None}
+        path.write_text(json.dumps(saved, indent=1, ensure_ascii=False), encoding="utf-8")
         time.sleep(pause)
-    CACHE.mkdir(exist_ok=True)
-    (CACHE / log).write_text(json.dumps(results, indent=1, ensure_ascii=False), encoding="utf-8")
 
+    results = [saved[q["question"]] for q in asked + no_answer]
     real, fake = results[:len(asked)], results[len(asked):]
     print(f"\nQuestions with an answer: {len(real)}")
     print(f"  contains the expected answer   {sum(r['correct'] for r in real)}")
@@ -191,7 +199,7 @@ def grade_answers(searcher, asked, no_answer, pause, log):
     print(f"Questions with no answer: {len(fake)}")
     print(f"  refused                        {sum(r['refused'] for r in fake)}")
     print(f"Replies the check stopped        {sum(r['problem'] is not None for r in results)}")
-    print(f"Every reply is in {CACHE / log}")
+    print(f"Every reply is in {path}. Delete it to start again.")
 
 
 def main():

@@ -138,7 +138,7 @@ if question:
     except GroqError as error:
         st.session_state.messages.pop()
         print(f"Groq call failed: {error}")
-        st.error("The language model did not answer. It may be at its free limit, so try again in a minute.")
+        st.error("The language model did not answer. It may be at its free limit, so try again later.")
         st.stop()
     st.session_state.messages.append({
         "role": "assistant", "content": result["text"], "cited": result["cited"], "problem": result["problem"],

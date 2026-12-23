@@ -23,11 +23,11 @@ STOPWORDS = frozenset(
 )
 
 
-def words(text):
+def words(text, stopwords=STOPWORDS):
     """Lower-case words, with a plain plural 's' removed so 'schools' finds 'school'."""
     found = re.findall(r"[a-z0-9]+", text.lower().replace(",", ""))
     return [w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w
-            for w in found if w not in STOPWORDS]
+            for w in found if w not in stopwords]
 
 
 class WordIndex:

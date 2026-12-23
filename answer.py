@@ -57,7 +57,8 @@ def cited(answer):
 
 
 def numbers(text):
-    return {n.rstrip(".") for n in re.findall(r"\d[\d.]*", text.replace(",", ""))}
+    """Every number in the text. The 19 in Covid-19 is part of a name, so it does not count."""
+    return {n.rstrip(".") for n in re.findall(r"(?<![A-Za-z][-\u2010\u2011])(?<!\d)\d[\d.]*", text.replace(",", ""))}
 
 
 def check(answer, passages, question=""):

@@ -47,6 +47,18 @@ def test_a_number_from_the_question_is_allowed():
     assert check("Yes, a 700 rupee gift counts [2].", PASSAGES, "Does a gift of 700 count?") is None
 
 
+def test_a_number_inside_a_name_is_not_a_claim():
+    passages = [{"title": "Story", "text": "It began during Covid 2020."}]
+    for hyphen in "-\u2010\u2011":
+        assert check(f"It began during Covid{hyphen}19 [1].", passages) is None
+    assert "2019" in check("It began during Covid in 2019 [1].", passages)
+
+
+def test_a_worked_out_number_is_withheld_even_if_right():
+    passages = [{"title": "Registration", "text": "Renewed in 2026 for 5 years."}]
+    assert "2031" in check("It is valid until 2031 [1].", passages)
+
+
 def test_good_answer_is_returned_with_its_sources():
     result = answer(FakeModel("It reached 4,000 people [1]."), "How many?", PASSAGES)
     assert result["cited"] == [1] and not result["refused"]
