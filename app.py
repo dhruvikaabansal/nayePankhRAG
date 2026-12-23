@@ -27,11 +27,19 @@ def models():
     return load_encoder(), load_reranker()
 
 
-@st.cache_resource(show_spinner="Reading the documents...", max_entries=5)
-def searcher(key, _passages):
-    """Built once for each set of documents. The key is a hash of their contents."""
-    encode, rerank = models()
-    return Searcher(_passages, encode, rerank)
+@st.cache_data(show_spinner="Reading the documents...", max_entries=5)
+def embeddings(key, _passages):
+    """The slow part of reading, done once for each set of documents. The key is a hash of their contents."""
+    encode, _ = models()
+    return encode([Searcher.full_text(p) for p in _passages])
+
+
+def searcher(key, passages):
+    """
+    Built fresh for each question, which takes milliseconds. A cached Searcher outlives
+    an update to its own code, and then the page calls methods that the old one lacks.
+    """
+    return Searcher(passages, *models(), vectors=embeddings(key, passages))
 
 
 def respond(key, passages, question, history):
