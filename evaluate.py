@@ -2,6 +2,7 @@
 Measure the chatbot instead of judging it by eye.
 
     python evaluate.py website               # NayePankh's website, 40 questions
+    python evaluate.py website --typos       # the same questions, misspelled
     python evaluate.py squad                 # 1,204 passages, 1,000 questions
     python evaluate.py squad --answers 100   # also write and grade 100 answers
 
@@ -22,7 +23,8 @@ from pathlib import Path
 
 from answer import answer, standalone_question
 from documents import load_website
-from search import Searcher, words
+from search import STOPWORDS, Searcher, words
+from spelling import Speller
 
 SQUAD = "https://raw.githubusercontent.com/rajpurkar/SQuAD-explorer/master/dataset/dev-v2.0.json"
 CACHE = Path(__file__).parent / ".cache"
@@ -160,6 +162,34 @@ def compare_searches(passages, asked, encode, rerank):
     return searcher
 
 
+def misspell(question, slips):
+    """One slip in one longer word: a letter dropped, swapped with the next one, changed or added."""
+    found = [m for m in re.finditer(r"[A-Za-z]{5,}", question) if m[0].lower() not in STOPWORDS]
+    if not found:
+        return question
+    match = slips.choice(found)
+    word, i, other = match[0], slips.randrange(1, len(match[0]) - 1), slips.choice("abcdefghijklmnopqrstuvwxyz")
+    wrong = slips.choice([word[:i] + word[i + 1:], word[:i] + word[i + 1] + word[i] + word[i + 2:],
+                          word[:i] + other + word[i + 1:], word[:i] + other + word[i:]])
+    return question[:match.start()] + wrong + question[match.end():]
+
+
+def compare_typos(passages, asked, no_answer, encode, rerank, english, rounds=3):
+    """Every question misspelled in a few random ways, searched as typed and after the spelling is fixed."""
+    speller = Speller([Searcher.full_text(p) for p in passages], english)
+    searcher = Searcher(passages, encode, rerank)
+    slips = random.Random(0)
+    misspelled = [{**q, "question": misspell(q["question"], slips)} for _ in range(rounds) for q in asked]
+    print(f"{len(misspelled)} misspelled questions\n\n{'search':28}{'right passage first':>20}{'in the top 5':>14}")
+    for name, fix in (("as typed", str), ("spelling fixed", speller.fix)):
+        hits = [[q["right"](p) for p in searcher.search(" ".join(filter(None, (q["earlier"], fix(q["question"])))))]
+                for q in misspelled]
+        print(f"{name:28}{sum(h[0] for h in hits) / len(hits):>20.1%}{sum(map(any, hits)) / len(hits):>14.1%}")
+    clean = [q["question"] for q in asked + no_answer]
+    changed = sum(speller.fix(q) != q for q in clean)
+    print(f"\nCorrectly spelled questions changed by mistake: {changed} of {len(clean)}")
+
+
 def grade_answers(searcher, asked, no_answer, pause, log):
     """
     Write real answers. Each full reply is saved as it arrives, so every grade can
@@ -207,17 +237,21 @@ def main():
     parser.add_argument("questions", choices=("website", "squad"))
     parser.add_argument("--searches", type=int, default=1000, help="how many SQuAD questions to search for")
     parser.add_argument("--answers", type=int, default=0, help="how many answers to write, half with no answer")
+    parser.add_argument("--typos", action="store_true", help="misspell the questions instead")
     parser.add_argument("--pause", type=float, default=2, help="seconds between answers, for the free limit")
     args = parser.parse_args()
 
     from dotenv import load_dotenv
 
-    from models import load_encoder, load_reranker
+    from models import load_encoder, load_english, load_reranker
 
     load_dotenv()
     if args.answers and not os.environ.get("GROQ_API_KEY"):
         parser.error("--answers needs GROQ_API_KEY in the environment or .env")
     passages, asked, no_answer = website_questions() if args.questions == "website" else squad_questions()
+    if args.typos:
+        compare_typos(passages, asked[:args.searches], no_answer, load_encoder(), load_reranker(), load_english())
+        return
     searcher = compare_searches(passages, asked[:args.searches], load_encoder(), load_reranker())
     if args.answers:
         half = args.answers // 2

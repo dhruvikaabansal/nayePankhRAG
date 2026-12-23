@@ -31,7 +31,8 @@ to the next. If the question asks for a list, or for all of something, go throug
 include each item."""
 
 REWRITE_PROMPT = """Rewrite the user's last message as one question that makes sense without the conversation.
-Replace words like "that" or "it" with what they refer to. If it already makes sense alone, repeat it unchanged.
+Replace words like "that" or "it" with what they refer to. Fix spelling mistakes.
+If it already makes sense alone, repeat it unchanged.
 Reply with the question only."""
 
 

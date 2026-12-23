@@ -32,6 +32,7 @@ def page(monkeypatch, asked):
     monkeypatch.setenv("GROQ_API_KEY", "not-a-real-key")
     monkeypatch.setattr(models, "load_encoder", lambda: lambda texts: np.array([[len(t), 1.0] for t in texts]))
     monkeypatch.setattr(models, "load_reranker", lambda: lambda q, texts: np.arange(len(texts), 0, -1.0))
+    monkeypatch.setattr(models, "load_english", lambda: {"donation"})
     monkeypatch.setattr(answer, "ask_model", ask)
     streamlit.cache_data.clear()
     streamlit.cache_resource.clear()
@@ -63,3 +64,9 @@ def test_a_repeated_opening_question_is_not_paid_for_twice(page, asked):
     next(b for b in page.button if b.label == "Clear chat").click().run()
     page.chat_input[0].set_value("Is it registered?").run()
     assert len(page.chat_message) == 2 and asked == [None]
+
+
+def test_a_misspelled_question_is_fixed_and_the_page_says_so(page):
+    page.chat_input[0].set_value("Is my donatoin taxable?").run()
+    assert not page.exception
+    assert any("donation" in c.value for c in page.caption if c.value.startswith("Searched for"))

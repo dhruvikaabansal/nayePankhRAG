@@ -39,7 +39,7 @@ the text. Its value is a better shortlist for the reranker. No setting was tuned
 
 ```
 question
-   │  a follow-up like "how do I get that?" is first rewritten to stand alone
+   │  misspelled words are fixed, and a follow-up like "how do I get that?" is first rewritten to stand alone
    ▼
 search by meaning (MiniLM embeddings)  +  search by words (BM25)
    │  the two rankings are merged by reciprocal rank fusion
@@ -55,6 +55,7 @@ plain code checks the citations and the numbers   →   one retry   →   otherw
 | :--- | :--- |
 | `website.py` | Reads the NGO's pages and saves them as passages |
 | `documents.py` | Cuts pages and uploaded files into short passages |
+| `spelling.py` | Fixes misspelled words in the question |
 | `search.py` | Both searches, the merge and the reranking |
 | `answer.py` | The prompts, and the check on every answer |
 | `evaluate.py` | All the numbers on this page |
@@ -68,6 +69,12 @@ different scales, so the merge uses only each passage's place in the two lists.
 
 **A reranker, but only on 20 passages.** The embedding model reads the question and the passage separately. The
 reranker reads them together, which is more accurate and far too slow to run on everything.
+
+**Spelling is fixed in code, and carefully.** "Can a student intern hered" was refused, while "here" was answered. A
+word is changed only if it is not an English word and is one slip (two in a long word) from a word in the documents.
+The page then shows what it searched for. With one random slip in each of the 40 website questions, three times over,
+the right passage came first 88.3% of the time as typed and 92.5% after fixing. No correctly spelled question was
+changed. A slip that makes another real word, like "form" for "from", is not caught, and a rare word can be misread.
 
 **A short document is read whole.** "List all the projects" on a one-page resume found only one of them, because no
 five passages held them all. Up to 12 passages, about three pages, now go to the model together and in reading order.
@@ -119,6 +126,7 @@ and the passages used for an answer are sent to Groq.
 
 ```bash
 python evaluate.py website               # search only, no key needed
+python evaluate.py website --typos       # the same questions, misspelled
 python evaluate.py squad                 # the SQuAD table, about 20 minutes on a laptop CPU
 python evaluate.py squad --answers 100   # writes and grades real answers, and carries on if stopped
 pip install -r requirements-dev.txt && pytest

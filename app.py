@@ -8,8 +8,9 @@ from dotenv import load_dotenv
 
 from answer import BACKUP_MODEL, answer, standalone_question
 from documents import load_upload, load_website
-from models import load_encoder, load_reranker
+from models import load_encoder, load_english, load_reranker
 from search import Searcher
+from spelling import Speller
 
 load_dotenv()
 st.set_page_config(page_title="Ask the documents", page_icon="📄", initial_sidebar_state="expanded")
@@ -34,6 +35,11 @@ def embeddings(key, _passages):
     return encode([Searcher.full_text(p) for p in _passages])
 
 
+@st.cache_resource(show_spinner=False)
+def english():
+    return load_english()
+
+
 def searcher(key, passages):
     """
     Built fresh for each question, which takes milliseconds. A cached Searcher outlives
@@ -46,6 +52,7 @@ def respond(key, passages, question, history):
     """Search and answer. If one model has used up its free limit, the other one is asked."""
     from groq import Groq, RateLimitError
 
+    question = Speller([Searcher.full_text(p) for p in passages], english()).fix(question)
     client = Groq(api_key=api_key(), max_retries=1)
     for model in (None, BACKUP_MODEL):
         try:

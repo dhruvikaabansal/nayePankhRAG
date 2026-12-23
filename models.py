@@ -51,6 +51,15 @@ def load_encoder():
     return encode
 
 
+def load_english():
+    """The whole words in the encoder's vocabulary, about 20,000 common ones. Word endings start with ##."""
+    from huggingface_hub import hf_hub_download
+    from tokenizers import Tokenizer
+
+    vocabulary = Tokenizer.from_file(hf_hub_download(ENCODER, "tokenizer.json")).get_vocab()
+    return frozenset(w for w in vocabulary if w.isascii() and w.isalpha())
+
+
 def load_reranker():
     """
     The encoder reads the question and a passage separately. This one reads them
