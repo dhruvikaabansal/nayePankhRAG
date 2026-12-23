@@ -1,6 +1,7 @@
 """The chat page. Run with: streamlit run app.py"""
 import hashlib
 import os
+from datetime import date
 
 import streamlit as st
 from dotenv import load_dotenv
@@ -15,7 +16,7 @@ st.set_page_config(page_title="Ask the documents", page_icon="📄", initial_sid
 
 EXAMPLES = {
     "If I give 10,000 rupees, how much tax do I save?": "Numbers, checked against the page",
-    "I'm a student. How can I help?": "An answer from several pages",
+    "What do I get from an internship here?": "An answer from several passages",
     "Who started NayePankh, and when?": "Try a follow-up after this: what did they do before that?",
     "Does NayePankh have an office in Mumbai?": "Not on the website, so it should refuse",
 }
@@ -129,7 +130,8 @@ st.title("Ask the documents")
 if own_files:
     st.write(f"Answers come only from your files ({len(passages)} passages), with sources you can open.")
 else:
-    st.write(f"Questions about NayePankh Foundation, an Indian NGO, answered from its website as it was on {read_on}. "
+    st.write(f"Questions about NayePankh Foundation, an Indian NGO, answered from its website as it was on "
+             f"{date.fromisoformat(read_on):%d %B %Y}. "
              "This is a student project, not an official service. You can also add your own files in the sidebar.")
 
 for message in st.session_state.messages:
