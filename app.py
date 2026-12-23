@@ -1,276 +1,146 @@
+"""The chat page. Run with: streamlit run app.py"""
+import hashlib
 import os
+
 import streamlit as st
-from sentence_transformers import SentenceTransformer
-from groq import Groq
 from dotenv import load_dotenv
 
-from rag import (
-    DEFAULT_THRESHOLD,
-    REFUSAL,
-    generate_answer,
-    load_and_chunk_documents,
-    retrieve_top_k_union,
-    text_to_embed,
-)
+from answer import answer, standalone_question
+from documents import load_upload, load_website
+from models import load_encoder, load_reranker
+from search import Searcher
 
-# Load environment variables (.env)
 load_dotenv()
+st.set_page_config(page_title="Ask the documents", page_icon="📄", initial_sidebar_state="expanded")
 
-# Page configuration
-st.set_page_config(
-    page_title="NayePankh demo assistant",
-    page_icon="🦅",
-    layout="centered",
-    initial_sidebar_state="expanded"
-)
-
-# Custom styling for branding elements
-st.markdown("""
-<style>
-/* Clean header block styling */
-.ngo-header {
-    background-color: #ffffff;
-    border-radius: 8px;
-    padding: 16px 20px;
-    margin-bottom: 25px;
-    border-left: 6px solid #1b4d3e;
-    box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+EXAMPLES = {
+    "If I give 10,000 rupees, how much tax do I save?": "Numbers, checked against the page",
+    "I'm a student. How can I help?": "An answer from several pages",
+    "Who started NayePankh, and when?": "Try a follow-up after this: what did they do before that?",
+    "Does NayePankh have an office in Mumbai?": "Not on the website, so it should refuse",
 }
-.ngo-title {
-    color: #1b4d3e;
-    font-size: 1.8rem;
-    font-weight: 700;
-    margin: 0;
-}
-.ngo-subtitle {
-    color: #64748b;
-    font-size: 0.95rem;
-    margin: 5px 0 0 0;
-}
-</style>
-""", unsafe_allow_html=True)
 
-# -------------------------------------------------------------
-# RAG PIPELINE FUNCTIONS
-# -------------------------------------------------------------
 
-@st.cache_resource
-def load_embedding_model():
-    """Load the SentenceTransformer model once and cache it."""
-    # Runs entirely locally on CPU, no internet required after download
-    return SentenceTransformer("all-MiniLM-L6-v2")
+@st.cache_resource(show_spinner="Loading the search models (about a minute the first time)...")
+def models():
+    return load_encoder(), load_reranker()
 
-def encode(texts):
-    return load_embedding_model().encode(texts, convert_to_numpy=True)
 
-@st.cache_data
-def load_documents():
-    return load_and_chunk_documents()
+@st.cache_resource(show_spinner="Reading the documents...", max_entries=5)
+def searcher(key, _passages):
+    """Built once for each set of documents. The key is a hash of their contents."""
+    encode, rerank = models()
+    return Searcher(_passages, encode, rerank)
 
-@st.cache_data
-def embed_documents(texts):
-    """Keyed on the text itself, so editing a document refreshes its vectors."""
-    return encode(list(texts))
 
-def source_line(citations):
-    """One line naming each source once. Sample data is never shown as official."""
-    items = []
-    for cit in {c["file"]: c for c in citations}.values():
-        label, emoji = ("Sample data", "🧪") if cit["is_synthetic"] else ("From NayePankh's website", "✅")
-        items.append(f"{emoji} **{cit['file']}** ({label})")
-    return "<small>*Sources cited:* " + " | ".join(items) + "</small>"
-
-# -------------------------------------------------------------
-# APP INITS & DATA LOADING
-# -------------------------------------------------------------
-
-# Load documents and compute embeddings
-docs = load_documents()
-doc_embeddings = embed_documents(tuple(text_to_embed(d) for d in docs))
-
-# Retrieve Groq API key — works locally (.env) and on Streamlit Cloud (st.secrets)
-groq_api_key = os.environ.get("GROQ_API_KEY", "")
-if not groq_api_key:
+def api_key():
+    if os.environ.get("GROQ_API_KEY"):
+        return os.environ["GROQ_API_KEY"]
     try:
-        groq_api_key = st.secrets.get("GROQ_API_KEY", "")
-    except Exception:
-        groq_api_key = ""
+        return st.secrets.get("GROQ_API_KEY")
+    except FileNotFoundError:
+        return None
 
-# -------------------------------------------------------------
-# SIDEBAR / CONFIGURATION
-# -------------------------------------------------------------
+
+def where(passage):
+    if passage["source"].startswith("https://"):
+        return passage["source"].removeprefix("https://")
+    return passage["source"] + (f", page {passage['page']}" if passage["page"] else "")
+
+
+def show(message):
+    """One chat message. An answer also shows its sources and how they were found."""
+    with st.chat_message(message["role"]):
+        st.markdown(message["content"])
+        if not message.get("passages"):
+            return
+        for n in message["cited"]:
+            passage = message["passages"][n - 1]
+            with st.expander(f"[{n}] {where(passage)}"):
+                st.text(passage["text"])
+                if passage["source"].startswith("https://"):
+                    st.link_button("Open the page", passage["source"])
+        with st.expander("How this was found"):
+            if message["searched"] != message["question"]:
+                st.caption(f"Searched for: {message['searched']}")
+            if message["problem"]:
+                st.caption(f"The check caught a problem in the model's reply: {message['problem']}")
+            st.dataframe([{
+                "Passage": n,
+                "Place by meaning": p["meaning_place"],
+                "Place by words": p["word_place"],
+                "Reranker score": round(p["rerank_score"], 2),
+                "Cited": n in message["cited"],
+                "Text": p["text"],
+            } for n, p in enumerate(message["passages"], start=1)], hide_index=True)
+
 
 with st.sidebar:
-    # High-quality logo URL from website assets
-    st.image("https://assets.zyrosite.com/YKbL494Mv8Ip3qgy/logo-AVLW2LLWZkI8v845.png", width=150)
-    st.markdown("### 🦅 NayePankh demo assistant")
-    st.write("This chatbot demonstrates a grounded Retrieval-Augmented Generation (RAG) pipeline.")
-    st.info("Four of its five documents are made-up sample data. Check the NayePankh website before relying on an answer.")
-    
-    st.markdown("---")
-    st.write("**NGO details:**")
-    st.write("• Registered 12A & 80G Charity")
-    st.write("• Guiding Line: *Badalte Bharat ki Nayi Tasveer*")
-    st.write("• Founded: 28 March 2021")
-    
-    st.markdown("---")
-    st.write("**Parameters:**")
-    similarity_threshold = st.slider(
-        "Refusal Sensitivity Level",
-        min_value=0.05,
-        max_value=0.60,
-        value=DEFAULT_THRESHOLD,
-        step=0.01,
-        help="Higher values make refusal more strict. Recommended value: 0.15"
-    )
-    
-    if st.button("Clear Chat History", use_container_width=True):
+    st.header("Documents")
+    files = st.file_uploader("Ask about your own files", type=["pdf", "txt", "md"], accept_multiple_files=True)
+    st.caption("Files stay in this app's memory. The passages used for an answer are sent to Groq, "
+               "so don't upload anything private.")
+    if st.button("Clear chat"):
         st.session_state.messages = []
-        st.rerun()
 
-# -------------------------------------------------------------
-# MAIN APP INTERFACE
-# -------------------------------------------------------------
+passages, digest = [], hashlib.sha256()
+for file in files:
+    digest.update(file.getvalue())
+    try:
+        found = load_upload(file.name, file)
+    except Exception:  # pypdf raises many kinds of error on a damaged file
+        found = []
+    if not found:
+        st.sidebar.warning(f"No text found in {file.name}. A scanned PDF needs text recognition first.")
+    passages += found
+own_files = bool(passages)
+if not own_files:
+    passages, read_on = load_website()
+    digest = hashlib.sha256("".join(p["text"] for p in passages).encode())
+key = digest.hexdigest()
 
-# Logo-integrated header block
-st.markdown("""
-<div class="ngo-header">
-    <div style="display: flex; align-items: center; gap: 15px;">
-        <img src="https://assets.zyrosite.com/YKbL494Mv8Ip3qgy/logo-AVLW2LLWZkI8v845.png" width="60" style="border-radius: 4px;">
-        <div>
-            <h1 class="ngo-title">NayePankh Foundation</h1>
-            <p class="ngo-subtitle">Demo assistant • a student project, not an official NayePankh service</p>
-        </div>
-    </div>
-</div>
-""", unsafe_allow_html=True)
-
-# Initialize Chat History
-if "messages" not in st.session_state:
+# A different set of documents starts a new conversation.
+if st.session_state.get("documents") != key:
+    st.session_state.documents = key
     st.session_state.messages = []
 
-# Display Conversation History
-for msg in st.session_state.messages:
-    with st.chat_message(msg["role"]):
-        st.markdown(msg["content"])
-        
-        # Display Citations if they exist
-        if msg.get("citations"):
-            st.markdown("---")
-            st.markdown(source_line(msg["citations"]), unsafe_allow_html=True)
+st.title("Ask the documents")
+if own_files:
+    st.write(f"Answers come only from your files ({len(passages)} passages), with sources you can open.")
+else:
+    st.write(f"Questions about NayePankh Foundation, an Indian NGO, answered from its website as it was on {read_on}. "
+             "This is a student project, not an official service. You can also add your own files in the sidebar.")
 
-# -------------------------------------------------------------
-# SUGGESTED DEMO QUESTIONS GRID (Always Visible)
-# -------------------------------------------------------------
+for message in st.session_state.messages:
+    show(message)
 
-st.write("---")
-st.write("📋 **Demo Test Scenarios:**")
+question = st.chat_input("Ask a question")
+if not own_files and not st.session_state.messages and not question:
+    for text, why in EXAMPLES.items():
+        if st.button(text, help=why):
+            question = text
 
-col1, col2 = st.columns(2)
-with col1:
-    if st.button("Q1: Is my donation tax-deductible? (Real fact)", use_container_width=True):
-        st.session_state.demo_input = "Is my donation to NayePankh tax-deductible?"
-        st.session_state.messages = [] # Clean slate for Q1 to test memory follow-up
-        st.rerun()
-        
-    if st.button("Q2: How many people did the 2023 winter drive reach? (Synthetic)", use_container_width=True):
-        st.session_state.demo_input = "How many people did the 2023 winter clothing drive reach?"
-        st.rerun()
-        
-with col2:
-    if st.button("Q3: What did the 2024 menstrual campaign do? (Synthetic)", use_container_width=True):
-        st.session_state.demo_input = "What did the 2024 menstrual hygiene campaign do?"
-        st.rerun()
-        
-    if st.button("Q4: And how do I actually get that benefit? (Memory test)", use_container_width=True):
-        st.session_state.demo_input = "And how do I actually get that benefit?"
-        st.rerun()
-        
-if st.button("Q5: Does NayePankh have an office in Mumbai? (Refusal test - Should refuse)", use_container_width=True):
-    st.session_state.demo_input = "Does NayePankh have an office in Mumbai?"
-    st.rerun()
+if question:
+    from groq import Groq, GroqError
 
-st.write("---")
-
-# -------------------------------------------------------------
-# USER INPUT HANDLING
-# -------------------------------------------------------------
-
-user_query = st.chat_input("Ask about NayePankh's work, donations, tax benefits, or events...")
-
-# If input came from demo buttons
-if "demo_input" in st.session_state and st.session_state.demo_input:
-    user_query = st.session_state.demo_input
-    del st.session_state.demo_input
-
-if user_query:
-    # 1. Append user question to UI
-    st.session_state.messages.append({"role": "user", "content": user_query})
-    with st.chat_message("user"):
-        st.markdown(user_query)
-
-    # 2. RAG Pipeline Logic
-    with st.chat_message("assistant"):
-        response_placeholder = st.empty()
-        
-        # Check API Key
-        if not groq_api_key:
-            response_placeholder.markdown("⚠️ **Groq API Key is missing!** Please check your `.env` configuration file.")
-            st.session_state.messages.append({
-                "role": "assistant",
-                "content": "⚠️ Groq API Key is missing! Please check your `.env` configuration file."
-            })
-        else:
-            with st.spinner("Searching files and generating answer..."):
-                # Retrieve matching chunks using the robust union strategy
-                retrieved_chunks, is_relevant = retrieve_top_k_union(
-                    encode,
-                    user_query, 
-                    st.session_state.messages, 
-                    docs, 
-                    doc_embeddings, 
-                    threshold=similarity_threshold
-                )
-                
-                citations = [
-                    {"file": item["doc"]["source_file"], "is_synthetic": item["doc"]["is_synthetic"]}
-                    for item in retrieved_chunks[:3]  # the closest matches
-                ]
-
-                # Double-guardrail Refusal logic:
-                # 1. If retrieval similarity is too low: Refuse immediately
-                # 2. Otherwise: LLM answers based strictly on context
-                if not is_relevant:
-                    refusal_msg = REFUSAL
-                    response_placeholder.markdown(refusal_msg)
-                    st.session_state.messages.append({
-                        "role": "assistant",
-                        "content": refusal_msg,
-                        "citations": None
-                    })
-                else:
-                    try:
-                        answer, refused = generate_answer(
-                            Groq(api_key=groq_api_key),
-                            user_query,
-                            st.session_state.messages[:-1],
-                            retrieved_chunks,
-                        )
-                        if refused:
-                            citations = None
-                        response_placeholder.markdown(answer)
-                        st.session_state.messages.append({
-                            "role": "assistant",
-                            "content": answer,
-                            "citations": citations
-                        })
-                    except Exception as e:
-                        err_msg = f"⚠️ Groq API Error: {str(e)}"
-                        response_placeholder.markdown(err_msg)
-                        st.session_state.messages.append({
-                            "role": "assistant",
-                            "content": err_msg
-                        })
-    
-    # Rerun streamlit to clean layout if demo buttons were used
+    history = list(st.session_state.messages)
+    show({"role": "user", "content": question})
+    st.session_state.messages.append({"role": "user", "content": question})
+    if not api_key():
+        st.error("Add GROQ_API_KEY to the .env file or to the app's secrets, then reload.")
+        st.stop()
+    try:
+        with st.spinner("Searching and writing..."):
+            client = Groq(api_key=api_key())
+            searched = standalone_question(client, question, history)
+            found = searcher(key, passages).search(searched)
+            result = answer(client, searched, found)
+    except GroqError as error:
+        st.session_state.messages.pop()
+        print(f"Groq call failed: {error}")
+        st.error("The language model did not answer. It may be at its free limit, so try again in a minute.")
+        st.stop()
+    st.session_state.messages.append({
+        "role": "assistant", "content": result["text"], "cited": result["cited"], "problem": result["problem"],
+        "question": question, "searched": searched, "passages": found})
     st.rerun()

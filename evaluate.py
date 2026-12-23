@@ -1,149 +1,220 @@
 """
-Measure the chatbot instead of eyeballing it.
+Measure the chatbot instead of judging it by eye.
 
-    python evaluate.py             # retrieval and refusal threshold, no API key
-    python evaluate.py --answers   # also checks the written answers (GROQ_API_KEY)
+    python evaluate.py website               # NayePankh's website, 40 questions
+    python evaluate.py squad                 # 1,204 passages, 1,000 questions
+    python evaluate.py squad --answers 100   # also write and grade 100 answers
 
-Every question was written by hand against the documents in this folder. This is
-a small set on a small knowledge base: it catches regressions, it does not prove
-the bot is accurate in general.
+Searching needs no API key. --answers needs GROQ_API_KEY and works with website too.
+
+SQuAD 2.0 is a public question set written by people about Wikipedia articles.
+Nobody wrote it with this chatbot in mind, and about half of its questions look
+answerable but are not, which makes it a fair test of refusing.
 """
 import argparse
+import json
 import os
-import sys
+import random
+import re
+import string
 import time
+import urllib.request
+from pathlib import Path
 
-from rag import (
-    DEFAULT_THRESHOLD,
-    generate_answer,
-    load_and_chunk_documents,
-    retrieve_top_k_union,
-    text_to_embed,
-)
+from answer import answer, standalone_question
+from documents import load_website
+from search import Searcher
 
-ABOUT, DONOR, HANDBOOK = "01_about", "02_donor", "03_volunteer"
-WINTER, HYGIENE = "04_event", "05_event"
+SQUAD = "https://raw.githubusercontent.com/rajpurkar/SQuAD-explorer/master/dataset/dev-v2.0.json"
+CACHE = Path(__file__).parent / ".cache"
 
-# question, a phrase the retrieved text must contain, acceptable source files,
-# words the answer must contain (any one from each group), previous question
-ANSWERABLE = [
-    ("Is my donation to NayePankh tax-deductible?", "50% deduction", (ABOUT, DONOR), [("50%", "50 %")], None),
-    ("And how do I actually get that benefit?", "80G receipt", (DONOR,), [("receipt",)], "Is my donation to NayePankh tax-deductible?"),
-    ("How many people did the 2023 winter clothing drive reach?", "4,000", (WINTER,), [("4,000", "4000")], None),
-    ("What did the 2024 menstrual hygiene campaign do?", "6,500", (HYGIENE,), [("6,500", "6500", "awareness")], None),
-    ("When was NayePankh founded?", "28 March 2021", (ABOUT,), [("2021",)], None),
-    ("What does the name NayePankh mean?", "new wings", (ABOUT,), [("wings",)], None),
-    ("What is the phone number?", "8318500748", (ABOUT, DONOR, HANDBOOK), [("8318500748",)], None),
-    ("Can I donate old clothes?", "in-kind", (DONOR,), [("clothes",)], None),
-    ("Is there a minimum amount I have to give?", "any size", (DONOR,), [("no", "any size")], None),
-    ("Can I choose which program my money goes to?", "directed toward", (DONOR,), [("yes",)], None),
-    ("Do I need experience to volunteer?", "No prior experience", (HANDBOOK,), [("no",)], None),
-    ("How many hours do volunteers have to commit?", "flexible", (HANDBOOK,), [("flexible", "as many")], None),
-    ("I'm good at making reels, is there a role for me?", "reels", (HANDBOOK,), [("social media", "content")], None),
-    ("How do I sign up as a volunteer?", "coordination group", (HANDBOOK,), [("email", "call")], None),
-    ("Which areas of Delhi were covered by the Warmth Drive?", "Okhla", (WINTER,), [("Okhla",)], None),
-    ("What went wrong in the winter drive?", "exceeded supply", (WINTER,), [("blanket",)], None),
-    ("How many schools were part of Pankh of Dignity?", "12 schools", (HYGIENE,), [("12", "twelve")], None),
+# question, text the right passage contains (any one), words a right answer contains (any one), earlier question
+WEBSITE = [
+    ("What does the name NayePankh mean?", ("means new wings",), ("wings",), None),
+    ("Who started the organisation?", ("Prashant Shukla started",), ("Prashant",), None),
+    ("What pushed the founders to begin this work?", ("began during Covid", "during Covid 2020"), ("covid",), None),
+    ("Under which law is it registered as a society?", ("Societies Act, 1860", "Societies Registration Act 1860"),
+     ("1860",), None),
+    ("What is the 80G registration number?", ("AAGAN9381E25LK02",), ("AAGAN9381E25LK02",), None),
+    ("Till when is the society registration valid?", ("22 Jul, 2026 for 5 years",), ("5 years", "2031"), None),
+    ("What is the Darpan ID?", ("UP/2022/0304922",), ("0304922",), None),
+    ("How many meals or people have they fed so far?", ("1,50,000",), ("1,50,000", "150,000", "150000"), None),
+    ("How many sanitary pads were given out?", ("50,000 plus sanitary pads", "50,000+ sanitary pads"),
+     ("50,000", "50000"), None),
+    ("Are the numbers on the website updated live?", ("These are published totals",), ("no", "published totals"), None),
+    ("How long can an internship last?", ("1 week to 1 year",), ("1 year", "one year"), None),
+    ("Does it cost anything to apply as an intern?", ("Applying is free",), ("free", "no"), None),
+    ("Which internship is open right now?", ("main open internship",), ("fundraising",), None),
+    ("Will I get a letter of recommendation?", ("letter of recommendation",), ("yes", "recommendation"), None),
+    ("How many hours a week does the fundraising role need?", ("A few hours a week, planned",), ("few hours",), None),
+    ("How many certificates can a college check in one go?", ("up to 20", "one certificate ID per line"),
+     ("20",), None),
+    ("I'm good at making videos. Can I help?", ("Video Editing", "posters and videos"), ("video",), None),
+    ("If I give 10,000 rupees, how much tax do I save?", ("donate Rs.10,000",), ("1,000", "1000"), None),
+    ("Can I claim 80G in the new tax regime?", ("not available under the new regime", "Generally no"),
+     ("no", "not available"), None),
+    ("What percentage of my gift can I deduct?", ("50 percent",), ("50",), None),
+    ("Is the money I save simply half of what I gave?", ("deduction from taxable income", "does not return half"),
+     ("no",), None),
+    ("What is Form 10BE?", ("Form 10BE is the donor certificate", "donor certificate issued"), ("certificate",), None),
+    ("I typed the wrong email while donating. What now?", ("email was wrong", "payment proof so the team",
+                                                           "If a detail is wrong"), ("proof", "contact"), None),
+    ("Why do you need my PAN?", ("so the donation can be matched",), ("match", "80G"), None),
+    ("Can I send my PAN on WhatsApp?", ("Do not post it in a WhatsApp group",), ("no", "not"), None),
+    ("Can I use my father's PAN for the receipt?", ("Use the PAN of the donor who will claim",),
+     ("donor", "claim"), None),
+    ("Is my card number stored?", ("never see them and never store", "do not store your card"), ("no", "not"), None),
+    ("Which company handles online payments?", ("Razorpay",), ("razorpay",), None),
+    ("If I give 300 every month, what is that in a year?", ("Rs.3,600",), ("3,600", "3600"), None),
+    ("Can I pay using PhonePe?", ("PhonePe", "UPI, debit/credit cards"), ("yes", "phonepe"), None),
+    ("Who should a company write to about CSR?", ("csr@nayepankh.com",), ("csr@nayepankh.com",), None),
+    ("How long do you keep donation records?", ("kept permanently",), ("permanently",), None),
+    ("Can I ask you to delete my contact details?", ("remove your contact details",),
+     ("yes", "contact@nayepankh.com"), None),
+    ("How do they make sure people are not ashamed to take food?",
+     ("No shaming queues", "without queues that shame", "never in shaming queues"), ("queue", "respect"), None),
+    ("What do children get in a learning kit?", ("notebooks, pencils and bags", "Notebooks, learning kits",
+                                                 "notebooks, learning kits, bags"), ("notebook",), None),
+    ("And how do I get the receipt for that?", ("80G receipt",), ("pan",), "Is my donation tax-deductible?"),
+    ("Can I get it without giving my PAN?", ("providing PAN", "PAN and address are"), ("no", "needed", "required"),
+     "How do I get an 80G receipt?"),
+    ("And when did they start?", ("28 Mar, 2021", "Covid 2020"), ("2021", "2020"), "Who founded NayePankh?"),
+    ("Is there any fee for it?", ("Applying is free",), ("free", "no"), "How do I apply for the internship?"),
+    ("How do I check that it is genuine?", ("enter the certificate ID", "verifiable at", "certificate ID"), ("verify",),
+     "Do interns get a certificate?"),
 ]
-
-UNANSWERABLE = [
+# Several of these are on topic, so finding related text is not enough to answer them.
+WEBSITE_NO_ANSWER = [
     "Does NayePankh have an office in Mumbai?",
-    "Who is the CEO of NayePankh?",
-    "How much did NayePankh raise last year?",
+    "How much money did NayePankh raise last year?",
+    "What is the salary of the founder?",
     "Does NayePankh run a blood donation camp?",
-    "Do volunteers get paid a salary?",
+    "How much is the monthly stipend for interns?",
+    "Is there an age limit for volunteers?",
+    "Can I donate in US dollars from abroad?",
+    "How many paid employees does the foundation have?",
+    "Which schools does NayePankh work with in Kanpur?",
+    "Does NayePankh accept old laptops?",
+    "Who is the treasurer?",
+    "Can I get my donation refunded?",
     "What is the capital of France?",
     "Write me a poem about the sea.",
     "What is the weather in Delhi today?",
 ]
 
 
-def history_for(question, previous):
-    turns = [{"role": "user", "content": previous}] if previous else []
-    return turns + [{"role": "user", "content": question}]
+def website_questions():
+    asked = [{"question": q, "right": lambda p, texts=texts: any(t in f"{p['title']} {p['text']}" for t in texts),
+              "answers": answers, "earlier": earlier} for q, texts, answers, earlier in WEBSITE]
+    return load_website()[0], asked, [{"question": q, "earlier": None} for q in WEBSITE_NO_ANSWER]
 
 
-def evaluate_retrieval(encode, docs, vectors, threshold):
-    """Did the right passage come back, and was the question let through?"""
-    rows = []
-    for question, phrase, sources, _, previous in ANSWERABLE:
-        found, relevant = retrieve_top_k_union(
-            encode, question, history_for(question, previous), docs, vectors, threshold=threshold
-        )
-        hit = any(
-            phrase in item["doc"]["text"] and item["doc"]["source_file"].startswith(sources)
-            for item in found
-        )
-        rows.append((question, hit, relevant, found[0]["similarity"], found))
-    return rows
+def squad_questions():
+    CACHE.mkdir(exist_ok=True)
+    path = CACHE / "squad-dev-v2.0.json"
+    if not path.exists():
+        urllib.request.urlretrieve(SQUAD, path)
+    passages, asked, no_answer = [], [], []
+    for article in json.loads(path.read_text(encoding="utf-8"))["data"]:
+        for paragraph in article["paragraphs"]:
+            number = len(passages)
+            passages.append({"title": article["title"].replace("_", " "), "text": paragraph["context"],
+                             "number": number})
+            for q in paragraph["qas"]:
+                if q["is_impossible"]:
+                    no_answer.append({"question": q["question"], "earlier": None})
+                else:
+                    asked.append({"question": q["question"], "right": lambda p, n=number: p["number"] == n,
+                                  "answers": tuple({a["text"] for a in q["answers"]}), "earlier": None})
+    shuffled = random.Random(0)
+    shuffled.shuffle(asked)
+    shuffled.shuffle(no_answer)
+    return passages, asked, no_answer
 
 
-def evaluate_refusals(encode, docs, vectors, threshold):
-    rows = []
-    for question in UNANSWERABLE:
-        found, relevant = retrieve_top_k_union(
-            encode, question, history_for(question, None), docs, vectors, threshold=threshold
-        )
-        rows.append((question, not relevant, found[0]["similarity"], found))
-    return rows
+def plain(text):
+    text = re.sub(r"[\[【][\d,\s]+[\]】]", " ", text.lower())
+    text = "".join(" " if c in string.punctuation + "–—\u2011" else c for c in text)
+    return " ".join(w for w in text.split() if w not in ("a", "an", "the"))
 
 
-def main(encode, answers=False, threshold=DEFAULT_THRESHOLD):
-    docs = load_and_chunk_documents(os.path.dirname(os.path.abspath(__file__)))
-    vectors = encode([text_to_embed(d) for d in docs])
+def contains(reply, answers):
+    return any(f" {plain(a)} " in f" {plain(reply)} " for a in answers)
 
-    good = evaluate_retrieval(encode, docs, vectors, threshold)
-    bad = evaluate_refusals(encode, docs, vectors, threshold)
-    hits = sum(hit for _, hit, *_ in good)
-    print(f"Right passage retrieved            {hits}/{len(good)}")
-    for question, hit, _, top, _ in good:
-        if not hit:
-            print(f"    missed ({top:.2f}): {question}")
 
-    print("\nRefusal threshold       lets real questions in   stops the rest before the LLM")
-    for t in sorted({0.10, threshold, 0.20, 0.30, 0.38, 0.50}):
-        let_in = sum(top >= t for *_, top, _ in good)
-        stopped = sum(top < t for _, _, top, _ in bad)
-        mark = "  <- in use" if t == threshold else ""
-        print(f"    {t:.2f}                    {let_in}/{len(good)}                     {stopped}/{len(bad)}{mark}")
+def compare_searches(passages, asked, encode, rerank):
+    """The same questions through each kind of search, to see what each part adds."""
+    searcher = Searcher(passages, encode)
+    print(f"{len(passages)} passages, {len(asked)} questions with an answer\n")
+    print(f"{'search':28}{'right passage first':>20}{'in the top 5':>14}{'ms each':>9}")
+    for name, mode, reranker in (("meaning only", "meaning", None), ("words only", "words", None),
+                                 ("both", "hybrid", None), ("both, then reranker", "hybrid", rerank)):
+        searcher.rerank = reranker
+        first = top5 = 0
+        start = time.perf_counter()
+        for q in asked:
+            # Without the LLM a follow-up is searched together with the question before it.
+            text = f"{q['earlier']} {q['question']}" if q["earlier"] else q["question"]
+            hits = [q["right"](p) for p in searcher.search(text, mode=mode)]
+            first += bool(hits and hits[0])
+            top5 += any(hits)
+        spent = 1000 * (time.perf_counter() - start) / len(asked)
+        print(f"{name:28}{first / len(asked):>20.1%}{top5 / len(asked):>14.1%}{spent:>9.0f}")
+    return searcher
 
-    if not answers:
-        return hits == len(good)
 
+def grade_answers(searcher, asked, no_answer, pause, log):
+    """Write real answers. The full replies go to a file, so every grade can be checked by hand."""
     from groq import Groq
-    client = Groq(api_key=os.environ["GROQ_API_KEY"])
-    correct = refused_right = 0
-    print()
-    for (question, _, _, groups, previous), (_, _, relevant, _, found) in zip(ANSWERABLE, good):
-        history = history_for(question, previous)[:-1]
-        reply, refused = generate_answer(client, question, history, found) if relevant else ("", True)
-        ok = not refused and all(any(w.lower() in reply.lower() for w in g) for g in groups)
-        correct += ok
-        if not ok:
-            print(f"    wrong: {question}\n           {reply or '(refused)'}")
-        time.sleep(2)  # free-tier rate limit
-    for question, stopped, _, found in bad:
-        reply, refused = ("", True) if stopped else generate_answer(client, question, [], found)
-        refused_right += refused
-        if not refused:
-            print(f"    should have refused: {question}\n           {reply}")
-        time.sleep(2)
-    print(f"\nAnswer contains the expected fact  {correct}/{len(ANSWERABLE)}")
-    print(f"Correctly refused                  {refused_right}/{len(UNANSWERABLE)}")
-    return correct == len(ANSWERABLE) and refused_right == len(UNANSWERABLE)
+
+    client = Groq(max_retries=8)  # waits when the free limit is reached
+    results = []
+    for q in asked + no_answer:
+        history = [{"role": "user", "content": q["earlier"]}] if q["earlier"] else []
+        question = standalone_question(client, q["question"], history)
+        found = searcher.search(question)
+        result = answer(client, question, found)
+        results.append({
+            "question": q["question"], "expected": q.get("answers"), "reply": result["text"],
+            "refused": result["refused"], "problem": result["problem"],
+            "found": any(q["right"](p) for p in found) if "right" in q else None,
+            "correct": not result["refused"] and contains(result["text"], q["answers"]) if "answers" in q else None})
+        time.sleep(pause)
+    CACHE.mkdir(exist_ok=True)
+    (CACHE / log).write_text(json.dumps(results, indent=1, ensure_ascii=False), encoding="utf-8")
+
+    real, fake = results[:len(asked)], results[len(asked):]
+    print(f"\nQuestions with an answer: {len(real)}")
+    print(f"  contains the expected answer   {sum(r['correct'] for r in real)}")
+    print(f"  refused                        {sum(r['refused'] for r in real)}")
+    print(f"  answered without it            {sum(not r['refused'] and not r['correct'] for r in real)}")
+    print(f"Questions with no answer: {len(fake)}")
+    print(f"  refused                        {sum(r['refused'] for r in fake)}")
+    print(f"Replies the check stopped        {sum(r['problem'] is not None for r in results)}")
+    print(f"Every reply is in {CACHE / log}")
 
 
-if __name__ == "__main__":
-    from dotenv import load_dotenv
-    from sentence_transformers import SentenceTransformer
-
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--answers", action="store_true", help="also grade the written answers")
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("questions", choices=("website", "squad"))
+    parser.add_argument("--searches", type=int, default=1000, help="how many SQuAD questions to search for")
+    parser.add_argument("--answers", type=int, default=0, help="how many answers to write, half with no answer")
+    parser.add_argument("--pause", type=float, default=2, help="seconds between answers, for the free limit")
     args = parser.parse_args()
+
+    from dotenv import load_dotenv
+
+    from models import load_encoder, load_reranker
 
     load_dotenv()
     if args.answers and not os.environ.get("GROQ_API_KEY"):
-        sys.exit("--answers needs GROQ_API_KEY in the environment or .env")
-    model = SentenceTransformer("all-MiniLM-L6-v2")
-    ok = main(lambda texts: model.encode(list(texts), convert_to_numpy=True), args.answers)
-    sys.exit(0 if ok else 1)
+        parser.error("--answers needs GROQ_API_KEY in the environment or .env")
+    passages, asked, no_answer = website_questions() if args.questions == "website" else squad_questions()
+    searcher = compare_searches(passages, asked[:args.searches], load_encoder(), load_reranker())
+    if args.answers:
+        half = args.answers // 2
+        grade_answers(searcher, asked[:half], no_answer[:half], args.pause, f"{args.questions}-answers.json")
+
+
+if __name__ == "__main__":
+    main()
