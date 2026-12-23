@@ -10,6 +10,8 @@ import re
 # Groq retires models regularly. If answers start failing with a model error,
 # check https://console.groq.com/docs/deprecations and set GROQ_MODEL.
 DEFAULT_MODEL = "openai/gpt-oss-20b"
+# Free limits are counted per model, so the app moves to this one when the first runs out.
+BACKUP_MODEL = "openai/gpt-oss-120b"
 REFUSAL = "I couldn't find that in these documents."
 
 ANSWER_PROMPT = f"""Answer the user's question using only the numbered passages below.
@@ -28,9 +30,9 @@ Replace words like "that" or "it" with what they refer to. If it already makes s
 Reply with the question only."""
 
 
-def ask_model(client, messages):
+def ask_model(client, messages, model=None):
     completion = client.chat.completions.create(
-        model=os.environ.get("GROQ_MODEL") or DEFAULT_MODEL,
+        model=model or os.environ.get("GROQ_MODEL") or DEFAULT_MODEL,
         messages=messages,
         temperature=0,
         # The model thinks before it answers and the thinking counts towards the
@@ -41,13 +43,13 @@ def ask_model(client, messages):
     return (completion.choices[0].message.content or "").strip()
 
 
-def standalone_question(client, question, history):
+def standalone_question(client, question, history, model=None):
     """'How do I get that?' finds nothing. 'How do I get the 80G tax benefit?' does."""
     if not history:
         return question
     recent = [{"role": m["role"], "content": m["content"]} for m in history[-4:]]
     messages = [{"role": "system", "content": REWRITE_PROMPT}, *recent, {"role": "user", "content": question}]
-    return ask_model(client, messages) or question
+    return ask_model(client, messages, model) or question
 
 
 def cited(answer):
@@ -82,7 +84,7 @@ def is_refusal(reply):
     return not reply or REFUSAL.rstrip(".") in reply.replace("\u2019", "'")
 
 
-def answer(client, question, passages):
+def answer(client, question, passages, model=None):
     """
     Returns {'text', 'cited', 'refused', 'problem'}. A reply that fails the check
     gets one more try, told what was wrong. If that fails too, it is withheld.
@@ -94,7 +96,7 @@ def answer(client, question, passages):
     messages = [{"role": "system", "content": ANSWER_PROMPT + context}, {"role": "user", "content": question}]
     problem = None
     for _ in range(2):
-        reply = ask_model(client, messages)
+        reply = ask_model(client, messages, model)
         if is_refusal(reply):
             return {**refusal, "problem": problem}
         problem = check(reply, passages, question)

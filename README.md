@@ -108,7 +108,7 @@ echo "GROQ_API_KEY=your-key" > .env
 streamlit run app.py
 ```
 
-The two search models (about 180 MB) download on the first run and then work offline. Only the question, recent chat and
+The two search models (about 180 MB, run with ONNX Runtime) download on the first run and then work offline. Only the question, recent chat and
 the five passages found are sent to Groq.
 
 ```bash
@@ -123,6 +123,7 @@ pip install -r requirements-dev.txt && pytest
 - The website was read on the date shown in the app. Run `python website.py` to refresh it.
 - Bank details are left out on purpose. Nobody should send money on a demo's word.
 - Scanned PDFs have no text to read, so they need text recognition first.
-- Groq's free tier can allow as few as 100 requests a day for a model, and a follow-up question uses two.
+- Groq's free tier can allow as few as 100 requests a day for a model, and a follow-up question uses two. The app
+  moves to a second model when the first runs out, and does not ask again for an opening question it has answered.
 - It has been measured in English only.
-- The reranker takes about a second per question on a CPU.
+- The reranker takes 0.3 to 1 second per question on a CPU.

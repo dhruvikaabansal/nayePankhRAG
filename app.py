@@ -5,7 +5,7 @@ import os
 import streamlit as st
 from dotenv import load_dotenv
 
-from answer import answer, standalone_question
+from answer import BACKUP_MODEL, answer, standalone_question
 from documents import load_upload, load_website
 from models import load_encoder, load_reranker
 from search import Searcher
@@ -21,7 +21,7 @@ EXAMPLES = {
 }
 
 
-@st.cache_resource(show_spinner="Loading the search models (about a minute the first time)...")
+@st.cache_resource(show_spinner="Loading the search models (a few seconds the first time)...")
 def models():
     return load_encoder(), load_reranker()
 
@@ -31,6 +31,27 @@ def searcher(key, _passages):
     """Built once for each set of documents. The key is a hash of their contents."""
     encode, rerank = models()
     return Searcher(_passages, encode, rerank)
+
+
+def respond(key, passages, question, history):
+    """Search and answer. If one model has used up its free limit, the other one is asked."""
+    from groq import Groq, RateLimitError
+
+    client = Groq(api_key=api_key(), max_retries=1)
+    for model in (None, BACKUP_MODEL):
+        try:
+            searched = standalone_question(client, question, history, model)
+            found = searcher(key, passages).search(searched)
+            return {**answer(client, searched, found, model), "searched": searched, "passages": found}
+        except RateLimitError:
+            if model == BACKUP_MODEL:
+                raise
+
+
+@st.cache_data(show_spinner=False, max_entries=200)
+def respond_to_first(key, _passages, question):
+    """An opening question always gets the same answer, so repeats cost none of the daily limit."""
+    return respond(key, _passages, question, [])
 
 
 def api_key():
@@ -121,7 +142,7 @@ if not own_files and not st.session_state.messages and not question:
             question = text
 
 if question:
-    from groq import Groq, GroqError
+    from groq import GroqError
 
     history = list(st.session_state.messages)
     show({"role": "user", "content": question})
@@ -131,10 +152,10 @@ if question:
         st.stop()
     try:
         with st.spinner("Searching and writing..."):
-            client = Groq(api_key=api_key())
-            searched = standalone_question(client, question, history)
-            found = searcher(key, passages).search(searched)
-            result = answer(client, searched, found)
+            if history:
+                result = respond(key, passages, question, history)
+            else:
+                result = respond_to_first(key, passages, question)
     except GroqError as error:
         st.session_state.messages.pop()
         print(f"Groq call failed: {error}")
@@ -142,5 +163,5 @@ if question:
         st.stop()
     st.session_state.messages.append({
         "role": "assistant", "content": result["text"], "cited": result["cited"], "problem": result["problem"],
-        "question": question, "searched": searched, "passages": found})
+        "question": question, "searched": result["searched"], "passages": result["passages"]})
     st.rerun()
