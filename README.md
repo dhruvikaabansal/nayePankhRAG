@@ -1,5 +1,7 @@
 # Ask the documents
 
+**[Try it live](https://dhruvika-document-chat.streamlit.app)** (if it is asleep, press the button to wake it)
+
 [![CI](https://github.com/dhruvikaabansal/nayePankhRAG/actions/workflows/ci.yml/badge.svg)](https://github.com/dhruvikaabansal/nayePankhRAG/actions/workflows/ci.yml)
 
 A chatbot that answers only from the documents you give it, shows where each answer came from, and says so when the
@@ -67,6 +69,10 @@ different scales, so the merge uses only each passage's place in the two lists.
 **A reranker, but only on 20 passages.** The embedding model reads the question and the passage separately. The
 reranker reads them together, which is more accurate and far too slow to run on everything.
 
+**A short document is read whole.** "List all the projects" on a one-page resume found only one of them, because no
+five passages held them all. Up to 12 passages, about three pages, now go to the model together and in reading order.
+Longer documents still use the best five, so a question that needs all of a long document can miss parts.
+
 **Code checks the answer, not just the prompt.** A prompt is a request. `check()` in `answer.py` rejects an answer that
 cites nothing, cites a passage that does not exist, or contains a number that its cited passages do not. The model
 gets one more try, told what was wrong. After that the answer is withheld. This does not catch a wrong claim made
@@ -108,8 +114,8 @@ echo "GROQ_API_KEY=your-key" > .env
 streamlit run app.py
 ```
 
-The two search models (about 180 MB, run with ONNX Runtime) download on the first run and then work offline. Only the question, recent chat and
-the five passages found are sent to Groq.
+The two search models (about 180 MB, run with ONNX Runtime) download on the first run and then work offline. Only the question, recent chat
+and the passages used for an answer are sent to Groq.
 
 ```bash
 python evaluate.py website               # search only, no key needed

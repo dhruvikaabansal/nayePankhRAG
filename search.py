@@ -80,6 +80,10 @@ def fuse(rankings, k=60):
     return sorted(earned, key=earned.get, reverse=True)
 
 
+# About three pages. A document this short is given to the model whole.
+SMALL = 12
+
+
 class Searcher:
     """
     passages  list of dicts with 'title' and 'text'
@@ -123,7 +127,21 @@ class Searcher:
         meaning_place = {int(i): n for n, i in enumerate(meaning_order, start=1)}
         word_place = {int(i): n for n, i in enumerate(word_order, start=1)}
         return [{**self.passages[i],
+                 "position": i,
                  "similarity": float(by_meaning[i]),
                  "meaning_place": meaning_place.get(i),
                  "word_place": word_place.get(i),
                  "rerank_score": reranked.get(i)} for i in order[:top]]
+
+    @property
+    def small(self):
+        return len(self.passages) <= SMALL
+
+    def for_answer(self, question):
+        """
+        The best five passages, or all of them in reading order for a short document.
+        "List all the projects" needs the whole page, and no five passages can be enough for it.
+        """
+        if not self.small:
+            return self.search(question)
+        return sorted(self.search(question, top=SMALL), key=lambda p: p["position"])

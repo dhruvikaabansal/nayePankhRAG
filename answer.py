@@ -25,6 +25,11 @@ ANSWER_PROMPT = f"""Answer the user's question using only the numbered passages 
 Passages:
 """
 
+WHOLE_PROMPT = """
+These passages are the complete text of the user's documents, in reading order. An item can run on from one passage
+to the next. If the question asks for a list, or for all of something, go through every passage and
+include each item."""
+
 REWRITE_PROMPT = """Rewrite the user's last message as one question that makes sense without the conversation.
 Replace words like "that" or "it" with what they refer to. If it already makes sense alone, repeat it unchanged.
 Reply with the question only."""
@@ -84,8 +89,9 @@ def is_refusal(reply):
     return not reply or REFUSAL.rstrip(".") in reply.replace("\u2019", "'")
 
 
-def answer(client, question, passages, model=None):
+def answer(client, question, passages, model=None, whole=False):
     """
+    whole says that the passages are everything there is, not a selection.
     Returns {'text', 'cited', 'refused', 'problem'}. A reply that fails the check
     gets one more try, told what was wrong. If that fails too, it is withheld.
     """
@@ -93,7 +99,8 @@ def answer(client, question, passages, model=None):
     if not passages:
         return refusal
     context = "\n\n".join(f"[{n}] {p['title']}\n{p['text']}" for n, p in enumerate(passages, start=1))
-    messages = [{"role": "system", "content": ANSWER_PROMPT + context}, {"role": "user", "content": question}]
+    prompt = ANSWER_PROMPT + context + (WHOLE_PROMPT if whole else "")
+    messages = [{"role": "system", "content": prompt}, {"role": "user", "content": question}]
     problem = None
     for _ in range(2):
         reply = ask_model(client, messages, model)

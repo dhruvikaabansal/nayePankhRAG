@@ -59,3 +59,15 @@ def test_the_reranker_has_the_last_word():
 
 def test_top_limits_the_results():
     assert len(Searcher(PASSAGES, encode).search("money", top=2)) == 2
+
+
+def test_a_short_document_is_read_whole_and_in_order():
+    index = Searcher([{"title": "Resume", "text": f"Project {n}"} for n in range(7)], encode,
+                     rerank=lambda q, texts: np.arange(len(texts)))
+    assert index.small
+    assert [p["position"] for p in index.for_answer("list all the projects")] == list(range(7))
+
+
+def test_a_long_document_still_gives_the_best_five():
+    index = Searcher([{"title": "Book", "text": f"Page {n}"} for n in range(40)], encode)
+    assert not index.small and len(index.for_answer("page")) == 5

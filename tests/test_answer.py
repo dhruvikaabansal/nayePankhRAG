@@ -97,3 +97,10 @@ def test_a_follow_up_is_rewritten_using_the_conversation():
     history = [{"role": "user", "content": "Is it tax-deductible?"}]
     assert standalone_question(model, "How do I get that?", history) == "How do I get the 80G benefit?"
     assert history[0] in model.asked[0]
+
+
+@pytest.mark.parametrize("whole", [True, False])
+def test_the_model_is_told_when_it_has_the_complete_text(whole):
+    model = FakeModel("It reached 4,000 people [1].")
+    answer(model, "How many?", PASSAGES, whole=whole)
+    assert ("complete text" in model.asked[0][0]["content"]) == whole

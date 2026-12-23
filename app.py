@@ -42,8 +42,10 @@ def respond(key, passages, question, history):
     for model in (None, BACKUP_MODEL):
         try:
             searched = standalone_question(client, question, history, model)
-            found = searcher(key, passages).search(searched)
-            return {**answer(client, searched, found, model), "searched": searched, "passages": found}
+            index = searcher(key, passages)
+            found = index.for_answer(searched)
+            result = answer(client, searched, found, model, whole=index.small)
+            return {**result, "searched": searched, "passages": found}
         except RateLimitError:
             if model == BACKUP_MODEL:
                 raise
