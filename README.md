@@ -1,113 +1,107 @@
-# NayePankh RAG Chatbot Demo
+# Ask the documents
 
-A lightweight, grounded chatbot built around **NayePankh Foundation** — a youth-led Indian NGO supporting food drives, menstrual-hygiene awareness, clothing distribution, and education. It is a student project, not an official NayePankh service, and four of its five documents are invented sample data.
+[![CI](https://github.com/dhruvikaabansal/nayePankhRAG/actions/workflows/ci.yml/badge.svg)](https://github.com/dhruvikaabansal/nayePankhRAG/actions/workflows/ci.yml)
 
----
+A chatbot that answers only from the documents you give it, shows where each answer came from, and says so when the
+answer is not there. It comes loaded with 22 pages from the website of
+[NayePankh Foundation](https://nayepankh.com), an Indian NGO, and it also takes your own PDF and text files.
 
-### How RAG Works in 3 Sentences
-Retrieval-Augmented Generation (RAG) improves LLM responses by fetching relevant facts from a custom private document library before generating an answer. When a user asks a question, the system searches local text documents for matches using semantic similarity. The most relevant text chunks are then pasted into a prompt sent to the LLM, forcing it to write a response based *only* on that verified factual context rather than relying on its generic training data.
+This is a student project, not an official NayePankh service.
 
----
+## Does the search work?
 
-### RAG Pipeline Steps
-1. **Document Loading & Chunking**: Document files are read, technical metadata headers are stripped, and the content is chunked paragraph-by-paragraph. Each chunk keeps its document title for context. Large paragraphs are split further on sentence boundaries (under 500 characters) to ensure concise and highly focused contexts.
-2. **Local Vector Embeddings**: Document chunks are vectorized locally using `sentence-transformers` with the `all-MiniLM-L6-v2` model. The embeddings are loaded once and cached in-memory using Streamlit's `@st.cache_resource` for sub-millisecond retrieval.
-3. **Semantic Similarity Search**: When a user submits a question, it is vectorized locally. The system computes a cosine-similarity matrix between the query vector and all cached document vectors using NumPy. The 6 closest chunks are returned, plus the 3 closest to the question combined with the previous one, so a follow-up like "how do I get that?" still finds its subject.
-4. **Grounded Prompt Builder**: The retrieved chunks are formatted into a system instructions template. The template strictly commands the LLM to answer the user's query *exclusively* using the retrieved facts and to refuse to answer if the answer is missing.
-5. **Generative Chat Completion**: The prompt, the current query, and the last 3 turns of conversation history (to maintain context for follow-up questions) are sent to the Groq API running `openai/gpt-oss-20b` (set `GROQ_MODEL` to change it). The answer is displayed in the UI along with clear citations indicating whether they came from NayePankh's website (real) or sample data (synthetic).
+Each question has one right passage. The first table uses [SQuAD 2.0](https://rajpurkar.github.io/SQuAD-explorer/), a
+public question set about Wikipedia articles that nobody wrote with this project in mind: 1,000 random questions over
+1,204 passages.
 
----
+| Search | Right passage first | In the top 5 |
+| :--- | ---: | ---: |
+| Meaning only (the first version of this project) | 66.2% | 89.7% |
+| Words only | 80.0% | 94.5% |
+| Both, merged | 77.0% | 96.0% |
+| **Both, then reranker (used now)** | **90.3%** | **98.3%** |
 
-### Architectural Decisions (Scope Choices)
-- **Local Embeddings**: The embedding step runs completely locally using `all-MiniLM-L6-v2` via PyTorch on CPU. Running embeddings locally eliminates external network requests and API billing costs for search, making it secure and cost-efficient.
-- **In-Memory Vectors**: Because the NayePankh knowledge base is small (under 100 paragraphs), using a full vector database (like Pinecone, Qdrant, or Chroma) is unnecessary overhead. Storing vectors as a simple in-memory NumPy matrix allows for sub-millisecond similarity calculations with zero database hosting or configuration requirements.
+The same comparison on 40 questions I wrote about the NayePankh website, over 128 passages:
 
----
+| Search | Right passage first | In the top 5 |
+| :--- | ---: | ---: |
+| Meaning only | 65.0% | 95.0% |
+| Words only | 67.5% | 92.5% |
+| Both, merged | 80.0% | 97.5% |
+| **Both, then reranker (used now)** | **95.0%** | **100.0%** |
 
-### Knowledge Base Provenance
+Merging alone was worse than words alone at putting the right passage first on SQuAD, whose questions reuse words from
+the text. Its value is a better shortlist for the reranker. No setting was tuned on either set.
 
-| Document Name | Type | Description |
-| :--- | :--- | :--- |
-| `01_about_nayepankh.txt` | **Real** | Foundation history (founded 2021), registration status, primary programs, and contact info adapted from NayePankh's official public website. |
-| `02_donor_faq.txt` | **Synthetic** | Frequently asked questions regarding donation methods, tax-deduction instructions, receipt emails, and impact examples. |
-| `03_volunteer_handbook.txt` | **Synthetic** | Guide for onboarding new volunteers, detailing roles, orientation, time commitments, and codes of conduct. |
-| `04_event_report_2023_winter_clothing_drive.txt` | **Synthetic** | Past campaign report details: reached ~4,000 people across Delhi, distributed blankets/warm clothes. |
-| `05_event_report_2024_menstrual_hygiene_campaign.txt` | **Synthetic** | Past campaign report details: distributed ~6,500 sanitary napkins to ~1,800 girls in 12 schools under "Pankh of Dignity". |
+## How it works
 
----
-
-### 📋 Demo Questions Sequence
-
-Verify the chatbot's performance using these 5 questions in the specified order to showcase different features:
-
-1. **Q1: Grounded Basic Fact (Real Source)**  
-   * **Question**: `Is my donation to NayePankh tax-deductible?`  
-   * **Expected response**: Yes, NayePankh is 12A/80G certified, allowing a 50% deduction.  
-   * **Citation**: `01_about_nayepankh.txt` or `02_donor_faq.txt` (real).
-
-2. **Q4: Conversational Memory (Follow-up to Q1)**  
-   * **Question**: `And how do I actually get that benefit?`  
-   * **Expected response**: Clarifies how to claim the 80G tax benefit (receipt emailed to you after donating, which should be kept for filing).  
-   * **Citation**: `02_donor_faq.txt` (sample data).  
-   * *Demonstrates*: Short-term conversational memory works seamlessly without losing grounding.
-
-3. **Q2: Grounded Fact from Synthetic Record**  
-   * **Question**: `How many people did the 2023 winter clothing drive reach?`  
-   * **Expected response**: Around 4,000 people across Delhi (Okhla, Seelampur, etc.) in December 2023.  
-   * **Citation**: `04_event_report_2023_winter_clothing_drive.txt` (sample data).  
-   * *Demonstrates*: Retrieval is successfully fetching facts that are completely unknown to the general LLM training set.
-
-4. **Q3: Grounded Fact from Second Event Report**  
-   * **Question**: `What did the 2024 menstrual hygiene campaign do?`  
-   * **Expected response**: Under "Pankh of Dignity", distributed ~6,500 sanitary napkins to ~1,800 women/girls across 12 schools in Delhi-NCR, paired with awareness sessions.  
-   * **Citation**: `05_event_report_2024_menstrual_hygiene_campaign.txt` (sample data).
-
-5. **Q5: Double-Guardrail Honest Refusal**  
-   * **Question**: `Does NayePankh have an office in Mumbai?`  
-   * **Expected response**: `I couldn't find that in NayePankh's information.`  
-   * *Demonstrates*: Refusal guardrails prevent hallucinations.
-
----
-
-### Does it work?
-
-`evaluate.py` asks 25 hand-written questions: 17 the documents answer and 8 they do not.
-
-```bash
-python evaluate.py             # retrieval only, no API key needed
-python evaluate.py --answers   # also grades the written answers with your Groq key
+```
+question
+   │  a follow-up like "how do I get that?" is first rewritten to stand alone
+   ▼
+search by meaning (MiniLM embeddings)  +  search by words (BM25)
+   │  the two rankings are merged by reciprocal rank fusion
+   ▼
+reranker reads the question with each of the top 20 passages and keeps the best 5
+   ▼
+Groq model writes an answer that cites passages, or refuses
+   ▼
+plain code checks the citations and the numbers   →   one retry   →   otherwise withheld
 ```
 
-| | Right passage retrieved |
+| File | What it does |
 | :--- | :--- |
-| First version | 12 / 17 |
-| Document titles attached to chunks instead of indexed alone, 6 chunks instead of 3 | 17 / 17 |
+| `website.py` | Reads the NGO's pages and saves them as passages |
+| `documents.py` | Cuts pages and uploaded files into short passages |
+| `search.py` | Both searches, the merge and the reranking |
+| `answer.py` | The prompts, and the check on every answer |
+| `evaluate.py` | All the numbers on this page |
+| `app.py` | The chat page |
 
-Writing it paid off straight away. Bare document titles were taking up retrieval slots, because a title that names NayePankh matches every question that does. The chunk count was chosen on these same questions, so read 17/17 as "no known misses", not as accuracy on new ones.
+## Decisions worth explaining
 
-It also showed that the similarity threshold cannot tell answerable from unanswerable questions. "Who is the CEO of NayePankh?" scores 0.63, higher than several questions the documents do answer. The threshold now only stops unrelated questions, and refusing on-topic ones is left to the LLM.
+**Two searches, because they fail differently.** Search by meaning finds "ashamed to take food" when the page says
+"queues that shame". It is weak on names and codes, which search by words gets exactly right. Their scores are on
+different scales, so the merge uses only each passage's place in the two lists.
 
----
+**A reranker, but only on 20 passages.** The embedding model reads the question and the passage separately. The
+reranker reads them together, which is more accurate and far too slow to run on everything.
 
-### What I'd Add with More Time
-1. **Query Expansion / Rephrasing**: Use an LLM sub-step to rephrase conversation history and the user question into a clean standalone search query (handling complex references like "that benefit" more robustly than concatenation).
-2. **Metadata Filtering**: Enable hard filters by source type (e.g., searching *only* event reports vs *only* donor docs) via UI controls in the Streamlit sidebar.
-3. **Advanced Chunking**: Implement semantic-chunking strategies that split documents on actual topic shifts rather than paragraphs, ensuring no boundary facts are cut in half.
-4. **Hybrid Search**: Combine semantic search with BM25 keyword search to ensure specific named entities (like phone numbers, email addresses, or exact names) are matched perfectly every time.
-5. **Local LLM Hosting**: Run a local GGUF model (like Llama-3-8B-Instruct via `llama.cpp`) to make the entire application 100% offline, removing any dependency on external API keys.
+**Code checks the answer, not just the prompt.** A prompt is a request. `check()` in `answer.py` rejects an answer that
+cites nothing, cites a passage that does not exist, or contains a number that its cited passages do not. The model
+gets one more try, told what was wrong. After that the answer is withheld. This does not catch a wrong claim made
+only of words.
 
----
+**No vector database.** The vectors fit in memory and a search takes milliseconds. A database would earn its place
+with far more documents or several servers.
 
-### How to Run
-1. Install dependencies:
-   ```bash
-   pip install -r requirements.txt
-   ```
-2. Set your Groq API Key as an environment variable or create a `.env` file:
-   ```env
-   GROQ_API_KEY=gsk_your_key_here
-   ```
-3. Run the Streamlit app:
-   ```bash
-   streamlit run app.py
-   ```
+**BM25 is written out here** instead of imported. It is about 30 lines, and it is the part of the search people most
+often treat as a black box.
+
+## Run it
+
+You need Python 3.10 or newer and a free key from [console.groq.com](https://console.groq.com).
+
+```bash
+pip install -r requirements.txt
+echo "GROQ_API_KEY=your-key" > .env
+streamlit run app.py
+```
+
+The two search models (about 180 MB) download on the first run and then work offline. Only the question, recent chat and
+the five passages found are sent to Groq.
+
+```bash
+python evaluate.py website               # search only, no key needed
+python evaluate.py squad                 # the SQuAD table, about 20 minutes on a laptop CPU
+python evaluate.py squad --answers 100   # writes and grades real answers
+pip install -r requirements-dev.txt && pytest
+```
+
+## Limits
+
+- The website was read on the date shown in the app. Run `python website.py` to refresh it.
+- Bank details are left out on purpose. Nobody should send money on a demo's word.
+- Scanned PDFs have no text to read, so they need text recognition first.
+- It has been measured in English only.
+- The reranker takes about a second per question on a CPU.
